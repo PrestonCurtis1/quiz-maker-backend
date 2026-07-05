@@ -183,14 +183,6 @@ function initEditorTagControls() {
   });
 }
 
-function shuffle(array) {
-  for (let i = array.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [array[i], array[j]] = [array[j], array[i]];
-  }
-  return array;
-}
-
 function renderMarkdown(md) {
   if (!md) return '';
   try {
@@ -2082,7 +2074,7 @@ function loadQuiz(id) {
           : (question.pairs || []).map(p => p.right);
         const rights = rightOptions.map(item => renderPlainMathText(item));
         // randomize displayed right-side options
-        const shuffled = shuffle(rights.slice());
+        const shuffled = rights.slice();
         leftItems.forEach((left) => {
           const sel = el('select', { name: 'q' + qi });
           // default placeholder option

@@ -529,6 +529,14 @@ function resolveAvatarFileForUser(userId) {
   return DEFAULT_AVATAR_FILE;
 }
 
+function shuffle(array) {
+  for (let i = array.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [array[i], array[j]] = [array[j], array[i]];
+  }
+  return array;
+}
+
 function sanitizeQuestionForPublic(question) {
   if (!question || typeof question !== 'object') return question;
   const type = question.type || 'multiple';
@@ -540,7 +548,7 @@ function sanitizeQuestionForPublic(question) {
       text: question.text || '',
       description: question.description || '',
       leftItems: pairs.map(p => p.left),
-      rightOptions: pairs.map(p => p.right)
+      rightOptions: shuffle(pairs.map(p => p.right))
     };
   }
 
