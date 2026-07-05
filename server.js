@@ -221,10 +221,8 @@ function normalizeRolesPayload(parsed) {
   const roles = (parsed && typeof parsed === 'object') ? parsed : {};
   const moderators = Array.isArray(roles.moderator) ? roles.moderator : [];
   const admins = Array.isArray(roles.admin) ? roles.admin : [];
-  roles.moderators = Array.isArray(roles.moderators) ? [...roles.moderators, ...moderators] : moderators;
-  roles.admins = Array.isArray(roles.admins) ? [...roles.admins, ...admins] : admins;
-  delete roles.moderator;
-  delete roles.admin;
+  roles.moderator = Array.isArray(roles.moderators) ? [...roles.moderators, ...moderators] : moderators;
+  roles.admin = Array.isArray(roles.admins) ? [...roles.admins, ...admins] : admins;
   return roles;
 }
 
