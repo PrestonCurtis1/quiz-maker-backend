@@ -1,32 +1,34 @@
 const express = require('express');
-const fs = require('fs').promises;
 const fsSync = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { Client, GatewayIntentBits, Partials } = require('discord.js');
-const ollama = require('ollama').default;
+const { Ollama } = require('ollama');
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const {
+  initializeDatabase,
+  readRecords,
+  readState,
+  readUserAvatar,
+  readUserSummaries,
+  writeRecords,
+  writeState
+} = require('./database');
 const app = express();
-const DATA_DIR = path.join(__dirname, 'data');
-const RESULTS_FILE = path.join(DATA_DIR, 'results.json');
-const DATA_FILE = path.join(DATA_DIR, 'quizzes.json');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const RATINGS_FILE = path.join(DATA_DIR, 'ratings.json');
-const ROLES_FILE = path.join(DATA_DIR, 'roles.json');
-const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-const RESET_CODES_FILE = path.join(DATA_DIR, 'password_reset_codes.json');
-const DISCORD_OAUTH_STATES_FILE = path.join(DATA_DIR, 'discord_oauth_states.json');
-const UPLOAD_DIR = path.join(__dirname, 'public', 'uploads');
 const DEFAULT_AVATAR_FILE = path.join(__dirname, 'public', 'default-avatar.png');
 const PORT = process.env.PORT || 80;
 const HTTPS_PORT = process.env.HTTPS_PORT || 443;
 const HTTP_REDIRECT_PORT = process.env.HTTP_PORT || 80;
 const JWT_SECRET = process.env.JWT_SECRET || 'change-this-secret-in-production';
 const UPDATE_SECRET = process.env.UPDATE_SECRET || 'change-this-update-secret';
+if (process.env.NODE_ENV === 'production' &&
+  (!process.env.JWT_SECRET || !process.env.UPDATE_SECRET)) {
+  throw new Error('JWT_SECRET and UPDATE_SECRET must be set in production.');
+}
 const UPDATE_SCRIPT = process.env.UPDATE_SCRIPT || 'git pull --rebase && npm install --production && pm2 restart 0';
 const SSL_KEY_PATH = process.env.SSL_KEY_PATH || '';
 const SSL_CERT_PATH = process.env.SSL_CERT_PATH || '';
@@ -37,6 +39,8 @@ const DISCORD_CLIENT_ID = String(process.env.DISCORD_CLIENT_ID || '').trim();
 const DISCORD_CLIENT_SECRET = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
 const DISCORD_OAUTH_REDIRECT_URI = String(process.env.DISCORD_OAUTH_REDIRECT_URI || '').trim();
 const DISCORD_SERVER_ID = String(process.env.DISCORD_SERVER_ID || '').trim();
+const OLLAMA_HOST = String(process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').trim();
+const ollama = new Ollama({ host: OLLAMA_HOST });
 
 const { exec } = require('child_process');
 
@@ -74,84 +78,22 @@ app.use((req, res, next) => {
   next();
 });
 
-async function readJsonArrayFile(filePath) {
-  const txt = await fs.readFile(filePath, 'utf8');
-  let parsed;
-  try {
-    parsed = JSON.parse(txt || '[]');
-  } catch (err) {
-    return [];
-  }
-  return Array.isArray(parsed) ? parsed : [];
-}
-
-async function readJsonObjectFile(filePath) {
-  const txt = await fs.readFile(filePath, 'utf8');
-  let parsed;
-  try {
-    parsed = JSON.parse(txt || '{}');
-  } catch (err) {
-    return {};
-  }
-  return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
-}
-
-async function ensureDataFile() {
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    if (!fsSync.existsSync(DATA_FILE)) {
-      await fs.writeFile(DATA_FILE, '[]', 'utf8');
-    }
-    if (!fsSync.existsSync(USERS_FILE)) {
-      // create a demo user
-      const demo = [{ id: 'u_demo', username: 'demo', password: 'demo' }];
-      await fs.writeFile(USERS_FILE, JSON.stringify(demo, null, 2), 'utf8');
-    }
-    if (!fsSync.existsSync(RESULTS_FILE)) {
-      await fs.writeFile(RESULTS_FILE, '[]', 'utf8');
-    }
-    if (!fsSync.existsSync(RATINGS_FILE)) {
-      await fs.writeFile(RATINGS_FILE, '[]', 'utf8');
-    }
-    if (!fsSync.existsSync(ROLES_FILE)) {
-      await fs.writeFile(ROLES_FILE, JSON.stringify({ moderator: [], admin: [] }, null, 2), 'utf8');
-    }
-    if (!fsSync.existsSync(SETTINGS_FILE)) {
-      await fs.writeFile(SETTINGS_FILE, JSON.stringify({}, null, 2), 'utf8');
-    }
-    if (!fsSync.existsSync(RESET_CODES_FILE)) {
-      await fs.writeFile(RESET_CODES_FILE, JSON.stringify({}, null, 2), 'utf8');
-    }
-    if (!fsSync.existsSync(DISCORD_OAUTH_STATES_FILE)) {
-      await fs.writeFile(DISCORD_OAUTH_STATES_FILE, JSON.stringify({}, null, 2), 'utf8');
-    }
-    // ensure uploads folder exists
-    if (!fsSync.existsSync(UPLOAD_DIR)) {
-      fsSync.mkdirSync(UPLOAD_DIR, { recursive: true });
-    }
-  } catch (err) {
-    console.error('Error ensuring data file:', err);
-  }
-}
-
 async function readResetCodesStore() {
-  await ensureDataFile();
-  return readJsonObjectFile(RESET_CODES_FILE);
+  return readState('password_reset_codes');
 }
 
 async function writeResetCodesStore(data) {
   const safe = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
-  await fs.writeFile(RESET_CODES_FILE, JSON.stringify(safe, null, 2), 'utf8');
+  await writeState('password_reset_codes', safe);
 }
 
 async function readDiscordOAuthStates() {
-  await ensureDataFile();
-  return readJsonObjectFile(DISCORD_OAUTH_STATES_FILE);
+  return readState('discord_oauth_states');
 }
 
 async function writeDiscordOAuthStates(data) {
   const safe = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
-  await fs.writeFile(DISCORD_OAUTH_STATES_FILE, JSON.stringify(safe, null, 2), 'utf8');
+  await writeState('discord_oauth_states', safe);
 }
 
 function hashResetCode(code) {
@@ -159,24 +101,22 @@ function hashResetCode(code) {
 }
 
 async function readRatings() {
-  await ensureDataFile();
-  return readJsonArrayFile(RATINGS_FILE);
+  return readRecords('ratings');
 }
 
 async function writeRatings(data) {
-  await fs.writeFile(RATINGS_FILE, JSON.stringify(data, null, 2), 'utf8');
+  await writeRecords('ratings', data);
 }
 
 async function readResults() {
-  await ensureDataFile();
-  return readJsonArrayFile(RESULTS_FILE);
+  return readRecords('results');
 }
 
 async function writeResults(data) {
-  await fs.writeFile(RESULTS_FILE, JSON.stringify(data, null, 2), 'utf8');
+  await writeRecords('results', data);
 }
 
-// on startup, hash any plain-text passwords in users file
+// Hash any legacy plain-text passwords before they are used.
 async function ensureHashedPasswords() {
   const users = await readUsers();
   let changed = false;
@@ -190,31 +130,28 @@ async function ensureHashedPasswords() {
 }
 
 async function readUsers() {
-  await ensureDataFile();
-  return readJsonArrayFile(USERS_FILE);
+  return readRecords('users');
 }
 
 async function writeUsers(data) {
-  await fs.writeFile(USERS_FILE, JSON.stringify(data, null, 2), 'utf8');
+  await writeRecords('users', data);
 }
 
 async function readData() {
-  await ensureDataFile();
-  return readJsonArrayFile(DATA_FILE);
+  return readRecords('quizzes');
 }
 
 async function writeData(data) {
-  await fs.writeFile(DATA_FILE, JSON.stringify(data, null, 2), 'utf8');
+  await writeRecords('quizzes', data);
 }
 
 async function readSettingsStore() {
-  await ensureDataFile();
-  return readJsonObjectFile(SETTINGS_FILE);
+  return readState('settings');
 }
 
 async function writeSettingsStore(data) {
   const safe = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
-  await fs.writeFile(SETTINGS_FILE, JSON.stringify(safe, null, 2), 'utf8');
+  await writeState('settings', safe);
 }
 
 function normalizeRolesPayload(parsed) {
@@ -227,14 +164,11 @@ function normalizeRolesPayload(parsed) {
 }
 
 async function readRoles() {
-  await ensureDataFile();
-  try {
-    const txt = await fs.readFile(ROLES_FILE, 'utf8');
-    const parsed = JSON.parse(txt || '{}');
-    return normalizeRolesPayload(parsed);
-  } catch (err) {
-    return { moderator: [], admin: [] };
-  }
+  return normalizeRolesPayload(await readState('roles'));
+}
+
+async function writeRoles(roles) {
+  await writeState('roles', normalizeRolesPayload(roles));
 }
 
 async function userHasRole(userId, roleName) {
@@ -507,26 +441,14 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function resolveAvatarFileForUser(userId) {
-  const safeId = String(userId || '').trim();
-  if (!/^[a-zA-Z0-9_-]+$/.test(safeId)) return DEFAULT_AVATAR_FILE;
-
-  const preferredExts = ['.png', '.webp', '.jpg', '.jpeg', '.gif'];
-  for (const ext of preferredExts) {
-    const candidate = path.join(UPLOAD_DIR, safeId + ext);
-    if (fsSync.existsSync(candidate)) return candidate;
-  }
-
-  try {
-    const files = fsSync.readdirSync(UPLOAD_DIR);
-    const fallback = files.find(name => name.startsWith(safeId + '.'));
-    if (fallback) {
-      const full = path.join(UPLOAD_DIR, fallback);
-      if (fsSync.existsSync(full)) return full;
-    }
-  } catch (err) {}
-
-  return DEFAULT_AVATAR_FILE;
+function parseAvatarDataUrl(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^data:(image\/(?:gif|jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return null;
+  return {
+    contentType: match[1],
+    buffer: Buffer.from(match[2], 'base64')
+  };
 }
 
 function shuffle(array) {
@@ -1302,8 +1224,12 @@ app.post('/api/users/forgot-password/confirm', async (req, res) => {
 });
 
 app.get('/api/users', async (req, res) => {
-  const users = await readUsers();
-  res.json(users.map(u => ({ id: u.id, username: u.username, avatar: u.avatar || null })));
+  const users = await readUserSummaries();
+  res.json(users.map(user => ({
+    id: user.id,
+    username: user.username,
+    avatar: user.has_avatar ? `/avatars/${encodeURIComponent(user.id)}` : null
+  })));
 });
 
 app.get('/api/users/:id/results', async (req, res) => {
@@ -1571,7 +1497,7 @@ app.delete('/api/users/:id', async (req, res) => {
   const roles = await readRoles();
   roles.admin = (Array.isArray(roles.admin) ? roles.admin : []).filter(id => id !== targetUserId);
   roles.moderator = (Array.isArray(roles.moderator) ? roles.moderator : []).filter(id => id !== targetUserId);
-  await fs.writeFile(ROLES_FILE, JSON.stringify(roles, null, 2), 'utf8');
+  await writeRoles(roles);
 
   const settingsStore = await readSettingsStore();
   if (settingsStore[targetUserId]) {
@@ -1579,21 +1505,16 @@ app.delete('/api/users/:id', async (req, res) => {
     await writeSettingsStore(settingsStore);
   }
 
-  try {
-    const extList = ['.png', '.webp', '.jpg', '.jpeg', '.gif'];
-    for (const ext of extList) {
-      const avatarPath = path.join(UPLOAD_DIR, targetUserId + ext);
-      if (fsSync.existsSync(avatarPath)) fsSync.unlinkSync(avatarPath);
-    }
-  } catch (err) {}
-
   res.json({ ok: true, deletedUserId: targetUserId, deletedQuizCount: removedQuizIds.length });
 });
 
-app.get('/avatars/:id', (req, res) => {
-  const avatarFile = resolveAvatarFileForUser(req.params.id);
+app.get('/avatars/:id', async (req, res) => {
+  const avatar = parseAvatarDataUrl(await readUserAvatar(req.params.id));
   res.set('Cache-Control', 'no-cache');
-  res.sendFile(avatarFile);
+  if (avatar) {
+    return res.set('Content-Type', avatar.contentType).send(avatar.buffer);
+  }
+  res.sendFile(DEFAULT_AVATAR_FILE);
 });
 
 app.post('/api/quizzes/:id/submit', async (req, res) => {
@@ -1893,27 +1814,42 @@ app.get('/api/quizzes/:id/ratings', async (req, res) => {
 
 // user uploads avatar
 const multer = require('multer');
-const { diff } = require('util');
-const { text } = require('stream/consumers');
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOAD_DIR),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.png';
-    cb(null, req.params.id + ext);
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, callback) => {
+    const acceptedTypes = ['image/gif', 'image/jpeg', 'image/png', 'image/webp'];
+    if (!acceptedTypes.includes(file.mimetype)) {
+      return callback(new Error('Unsupported avatar image type'));
+    }
+    callback(null, true);
   }
 });
-const upload = multer({ storage });
+const receiveAvatar = upload.single('avatar');
 
-app.post('/api/users/:id/avatar', upload.single('avatar'), async (req, res) => {
+app.post('/api/users/:id/avatar', (req, res, next) => {
+  receiveAvatar(req, res, err => {
+    if (!err) return next();
+    const tooLarge = err.code === 'LIMIT_FILE_SIZE';
+    res.status(tooLarge ? 413 : 400).json({
+      error: tooLarge ? 'Avatar must be 5 MB or smaller' : 'Invalid avatar upload'
+    });
+  });
+}, async (req, res) => {
   const authUser = getAuthUser(req);
   if (!authUser || authUser.id !== req.params.id) return res.status(403).json({ error: 'Forbidden' });
   if (!req.file) return res.status(400).json({ error: 'No file' });
-  const users = await readUsers();
-  const u = users.find(x => x.id === req.params.id);
-  if (!u) return res.status(404).json({ error: 'User not found' });
-  u.avatar = '/uploads/' + req.file.filename;
-  await writeUsers(users);
-  res.json({ ok: true, avatar: u.avatar });
+  try {
+    const users = await readUsers();
+    const u = users.find(x => x.id === req.params.id);
+    if (!u) return res.status(404).json({ error: 'User not found' });
+    u.avatar = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+    await writeUsers(users);
+    res.json({ ok: true, avatar: `/avatars/${encodeURIComponent(u.id)}` });
+  } catch (err) {
+    console.error('[Avatar] Upload failed:', err.message || err);
+    res.status(500).json({ error: 'Avatar upload failed' });
+  }
 });
 
 // get quizzes for user
@@ -1929,7 +1865,7 @@ app.get('/api/users/:id/quizzes', async (req, res) => {
   })));
 });
 
-ensureDataFile().then(() => ensureHashedPasswords()).then(() => {
+initializeDatabase().then(() => ensureHashedPasswords()).then(() => {
   const hasSslPaths = !!(SSL_KEY_PATH && SSL_CERT_PATH);
   const hasSslFiles = hasSslPaths && fsSync.existsSync(SSL_KEY_PATH) && fsSync.existsSync(SSL_CERT_PATH);
 
@@ -1964,6 +1900,9 @@ ensureDataFile().then(() => ensureHashedPasswords()).then(() => {
       console.log(`HTTP redirect server running on http://localhost:${HTTP_REDIRECT_PORT} -> https://localhost:${HTTPS_PORT}`);
     });
   }
+}).catch(err => {
+  console.error('[Startup] Failed to initialize the database:', err);
+  process.exit(1);
 });
 async function intializeDiscordClient() {
   const client = await getDiscordClient().catch(err => {

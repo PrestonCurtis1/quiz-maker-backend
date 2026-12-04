@@ -2610,8 +2610,7 @@ async function initProfilePage() {
     const normalizedPreferred = normalizeAvatarUrl(preferredUrl);
     if (normalizedPreferred) candidates.push(normalizedPreferred);
     if (uid) {
-      const base = '/uploads/' + uid;
-      candidates.push(base + '.png', base + '.webp', base + '.jpg', base + '.jpeg', base + '.gif');
+      candidates.push('/avatars/' + encodeURIComponent(uid));
     }
 
     const seen = new Set();
