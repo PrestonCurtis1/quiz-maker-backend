@@ -21,7 +21,7 @@ const {
 const app = express();
 const DEFAULT_AVATAR_FILE = path.join(__dirname, 'public', 'default-avatar.png');
 const PORT = process.env.PORT || 80;
-const HTTPS_PORT = process.env.HTTPS_PORT || 443;
+const HTTPS_PORT = process.env.HTTPS_PORT || process.env.PORT;
 const HTTP_REDIRECT_PORT = process.env.HTTP_PORT || 80;
 const JWT_SECRET = process.env.JWT_SECRET || 'change-this-secret-in-production';
 const UPDATE_SECRET = process.env.UPDATE_SECRET || 'change-this-update-secret';
@@ -799,8 +799,6 @@ app.get('/whatismyip', (req, res) => {
 
 app.get('/update-from-github', async (req, res) => {
   console.log('Received request to /update-from-github');
-  console.log('Query secret:', req.query.secret);
-  console.log('Environment UPDATE_SECRET:', UPDATE_SECRET);
   const secret = req.query.secret;
   if (secret != UPDATE_SECRET) {
     return res.status(403).json({ error: 'Forbidden' });
