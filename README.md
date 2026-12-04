@@ -76,6 +76,8 @@ You can customize the server behavior using the following environment variables:
 
 The Express app serves both the frontend in `public/` and its API, so Railway can run them together as one Node service. PostgreSQL stores the app data in separate tables corresponding to the former JSON files: `quizzes`, `users`, `results`, `ratings`, `roles`, `settings`, `password_reset_codes`, and `discord_oauth_states`. The `quizzes` table exposes `title`, `description`, `difficulty`, and `tags` as columns. Questions are stored individually in `questions`; `quizzes.questions` contains their comma-separated IDs. The server rebuilds the original question array when loading quizzes. The `users` table has dedicated `password`, `discord_id`, and `avatar` columns; avatars are stored as `data:image/...;base64,...` values. Every table uses named SQL columns rather than a generic `payload` column; variable lists and values use explicitly named array or JSON columns.
 
+New signups receive the `OG member` role until it reaches 100 members; the limit is enforced in the database transaction.
+
 1. Create a PostgreSQL database, such as Railway Postgres or Supabase PostgreSQL.
 2. Set `DATABASE_URL` to its PostgreSQL connection string with SSL enabled. Use the provider's public connection URL for local imports, or run the importer from an environment that can reach the private database URL.
 3. If you have existing data, copy its `data/` JSON files and `public/uploads/` avatars into a local checkout, then import them once before deploying:

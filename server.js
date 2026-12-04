@@ -10,6 +10,7 @@ const { Ollama } = require('ollama');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const {
+  createUserWithCappedRole,
   initializeDatabase,
   readRecords,
   readState,
@@ -20,6 +21,8 @@ const {
 } = require('./database');
 const app = express();
 const DEFAULT_AVATAR_FILE = path.join(__dirname, 'public', 'default-avatar.png');
+const OG_MEMBER_ROLE = 'OG member';
+const OG_MEMBER_LIMIT = 100;
 const PORT = process.env.PORT || 80;
 const HTTPS_PORT = process.env.HTTPS_PORT || process.env.PORT;
 const HTTP_REDIRECT_PORT = process.env.HTTP_PORT || 80;
@@ -1106,8 +1109,12 @@ app.post('/api/users/signup', async (req, res) => {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const hash = await bcrypt.hash(password, 10);
   const user = { id, username, password: hash };
-  users.push(user);
-  await writeUsers(users);
+  try {
+    await createUserWithCappedRole(user, OG_MEMBER_ROLE, OG_MEMBER_LIMIT);
+  } catch (err) {
+    if (err.code === '23505') return res.status(400).json({ error: 'User exists' });
+    throw err;
+  }
   const token = signAuthToken(user);
   res.json({ id, username, token });
 });

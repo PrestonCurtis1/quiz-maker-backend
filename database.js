@@ -504,6 +504,68 @@ async function writeRecords(collection, records) {
   }
 }
 
+async function createUserWithCappedRole(user, roleName, maxMembers) {
+  const [{ id, record }] = normalizeRecords('users', [user]);
+  assertKnownFields('user', record, ['id', 'username', 'password', 'discordId', 'avatar']);
+  if (record.avatar != null && typeof record.avatar !== 'string') {
+    throw new TypeError(`Avatar for user ${id} must be a string or null.`);
+  }
+  if (typeof roleName !== 'string' || !roleName || !Number.isInteger(maxMembers) || maxMembers < 0) {
+    throw new TypeError('A role name and non-negative integer member limit are required.');
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', ['users']);
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', ['roles']);
+
+    const { rows: userPositionRows } = await client.query(
+      'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM users'
+    );
+    await client.query(
+      `INSERT INTO users (id, username, password, discord_id, position, avatar)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        id,
+        record.username,
+        record.password ?? null,
+        record.discordId == null ? null : String(record.discordId),
+        userPositionRows[0].position,
+        record.avatar ?? null
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO roles (role_name, position)
+       SELECT $1, COALESCE(MAX(position), -1) + 1 FROM roles
+       ON CONFLICT (role_name) DO NOTHING`,
+      [roleName]
+    );
+    const { rows: memberCountRows } = await client.query(
+      'SELECT COUNT(DISTINCT member_id) AS member_count FROM role_members WHERE role_name = $1',
+      [roleName]
+    );
+    if (Number(memberCountRows[0].member_count) < maxMembers) {
+      const { rows: memberPositionRows } = await client.query(
+        'SELECT COALESCE(MAX(position), -1) + 1 AS position FROM role_members WHERE role_name = $1',
+        [roleName]
+      );
+      await client.query(
+        'INSERT INTO role_members (role_name, member_id, position) VALUES ($1, $2, $3)',
+        [roleName, id, memberPositionRows[0].position]
+      );
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 async function readState(stateKey) {
   if (stateKey === 'roles') {
     const { rows } = await pool.query(
@@ -660,6 +722,7 @@ async function closeDatabase() {
 module.exports = {
   closeDatabase,
   assertImportTargetEmpty,
+  createUserWithCappedRole,
   importSnapshot,
   initializeDatabase,
   readRecords,
