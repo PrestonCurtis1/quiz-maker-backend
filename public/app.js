@@ -350,7 +350,22 @@ function validateQuestionDraft(draft, questionNumber) {
     if (draft.pairs.length === 0) errors.push(`Question ${questionNumber}: add at least one pair.`);
     const incomplete = draft.pairs.find(p => !p.left || !p.right);
     if (incomplete) errors.push(`Question ${questionNumber}: each pair must include both left and right values.`);
-  } else if (draft.type === 'text' || draft.type === 'file') {
+  } else if (draft.type === 'file') {
+    if (!draft.answers || draft.answers.length === 0) {
+      errors.push(`Question ${questionNumber}: add at least one file answer regex.`);
+    } else {
+      const invalid = draft.answers.find(pattern => {
+        if (pattern.length > 500) return true;
+        try {
+          new RegExp(pattern);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      if (invalid != null) errors.push(`Question ${questionNumber}: file answer regexes must be valid and 500 characters or fewer.`);
+    }
+  } else if (draft.type === 'text') {
     if (!draft.answers || draft.answers.length === 0) errors.push(`Question ${questionNumber}: add at least one correct answer.`);
   } else if (draft.type === 'number') {
     if (!draft.answers || draft.answers.length === 0) {
@@ -468,7 +483,7 @@ function makeQuestionBlock(index, initialData = null) {
   const matchingHelp = el('div', { class: 'q-help' }, [ 'Tip: add each pair using Left and Right fields below.' ]);
   const textHelp = el('div', { class: 'q-help' }, [ 'Tip: add one or more accepted answers.' ]);
   const numberHelp = el('div', { class: 'q-help' }, [ 'Tip: add one or more accepted numeric answers.' ]);
-  const fileHelp = el('div', { class: 'q-help' }, [ 'Tip: add one or more accepted answers, and Local AI will process uploaded files to ensure they match the provided description.' ]);
+  const fileHelp = el('div', { class: 'q-help' }, [ 'Add one or more case-sensitive JavaScript regex patterns (without /.../ delimiters). A UTF-8 text file up to 4 KB is correct if any pattern matches its contents.' ]);
 
   container.appendChild(header);
   container.appendChild(qInput);
@@ -525,8 +540,13 @@ function makeQuestionBlock(index, initialData = null) {
 
     function createAnswerRow(value = '') {
       const row = el('div', { class: 'q-answer-row' });
-      const input = el('input', { class: 'q-answer-input', placeholder: 'Accepted answer' });
-      const remove = el('button', { type: 'button', onclick: () => row.remove() }, [ 'Remove Answer' ]);
+      const input = el('input', {
+        class: 'q-answer-input',
+        placeholder: typeSelect.value === 'file' ? 'Regex pattern (without /.../)' : 'Accepted answer'
+      });
+      const remove = el('button', { type: 'button', onclick: () => row.remove() }, [
+        typeSelect.value === 'file' ? 'Remove Pattern' : 'Remove Answer'
+      ]);
       input.value = value;
       row.appendChild(input);
       row.appendChild(remove);
@@ -626,6 +646,13 @@ function makeQuestionBlock(index, initialData = null) {
     numberHelp.style.display = t === 'number' ? '' : 'none';
     fileHelp.style.display = t === 'file' ? '' : 'none';
     answerBuilder.style.display = (t === 'text' || t === 'number' || t === 'file') ? '' : 'none';
+    addAnswerBtn.textContent = t === 'file' ? 'Add Regex Pattern' : 'Add Correct Answer';
+    answersList.querySelectorAll('.q-answer-input').forEach(input => {
+      input.placeholder = t === 'file' ? 'Regex pattern (without /.../)' : 'Accepted answer';
+    });
+    answersList.querySelectorAll('.q-answer-row button').forEach(button => {
+      button.textContent = t === 'file' ? 'Remove Pattern' : 'Remove Answer';
+    });
     if ((t === 'multiple' || t === 'multi') && optionsList.children.length === 0) addOptionRow();
     if (t === 'matching' && pairsList.children.length === 0) addPairRow();
     if ((t === 'text' || t === 'number' || t === 'file') && answersList.children.length === 0) addAnswerRow();
@@ -2116,6 +2143,7 @@ function loadQuiz(id) {
           fileInput.setAttribute("data-file", base64);
         });
         qdiv.appendChild(fileInput);
+        qdiv.appendChild(el('div', { class: 'q-help' }, [ 'Upload a UTF-8 text file (4 KB max).' ]));
       }
       form.appendChild(qdiv);
     });
@@ -2157,6 +2185,10 @@ function loadQuiz(id) {
         return;
       }
       const res = await api('/api/quizzes/' + id + '/submit', { method: 'POST', body: JSON.stringify({ answers }) });
+      if (res && res.error) {
+        alert(res.error);
+        return;
+      }
       const resultEl = $('result'); if (resultEl) resultEl.textContent = `Score: ${res.score}% (${res.correct}/${res.total})`;
       const feedbackHostAfterSubmit = $('submission-feedback');
       if (feedbackHostAfterSubmit) {

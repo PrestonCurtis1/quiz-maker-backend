@@ -5,7 +5,11 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { Client, GatewayIntentBits, Partials } = require('discord.js');
-const { Ollama } = require('ollama');
+const {
+  fileMatchesAnyRegex,
+  getFileAnswerRegexPatterns,
+  validateFileAnswerRegexes
+} = require('./file-answer-regex');
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -42,9 +46,6 @@ const DISCORD_CLIENT_ID = String(process.env.DISCORD_CLIENT_ID || '').trim();
 const DISCORD_CLIENT_SECRET = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
 const DISCORD_OAUTH_REDIRECT_URI = String(process.env.DISCORD_OAUTH_REDIRECT_URI || '').trim();
 const DISCORD_SERVER_ID = String(process.env.DISCORD_SERVER_ID || '').trim();
-const OLLAMA_HOST = String(process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').trim();
-const ollama = new Ollama({ host: OLLAMA_HOST });
-
 const { exec } = require('child_process');
 
 async function run_command(command) {
@@ -519,6 +520,21 @@ function formatCorrectAnswerForDisplay(question) {
   return null;
 }
 
+function decodeSubmittedTextFile(value) {
+  if (typeof value !== 'string') return { error: 'Upload a UTF-8 text file.' };
+  const match = /^data:[^,]*;base64,([A-Za-z0-9+/]*={0,2})$/.exec(value);
+  if (!match) return { error: 'Upload a UTF-8 text file.' };
+
+  const buffer = Buffer.from(match[1], 'base64');
+  if (buffer.length > 4000) return { error: 'File must be 4 KB or smaller.' };
+
+  try {
+    return { contents: new TextDecoder('utf-8', { fatal: true }).decode(buffer) };
+  } catch {
+    return { error: 'Upload a UTF-8 text file.' };
+  }
+}
+
 function escapeHtml(value) {
   return String(value == null ? '' : value)
     .replace(/&/g, '&amp;')
@@ -959,6 +975,12 @@ app.post('/api/quizzes', async (req, res) => {
   if (!authUser) return res.status(401).json({ error: 'Unauthorized' });
   const { title, questions, description, difficulty, tags, partialCreditEnabled, requireLogin, showQuestionResults, showCorrectAnswersForIncorrect, webhooks } = req.body;
   if (!title || !Array.isArray(questions)) return res.status(400).json({ error: 'Invalid payload' });
+  for (const question of questions) {
+    if (question && question.type === 'file') {
+      const regexError = validateFileAnswerRegexes(question.answer);
+      if (regexError) return res.status(400).json({ error: regexError });
+    }
+  }
   const normalizedDescription = String(description || '').trim();
   if (!normalizedDescription) return res.status(400).json({ error: 'Quiz description is required.' });
   const normalizedDifficulty = ['easy', 'medium', 'hard', 'impossible'].includes(String(difficulty || '').toLowerCase())
@@ -1021,6 +1043,12 @@ app.put('/api/quizzes/:id', async (req, res) => {
   if (idx === -1) return res.status(404).json({ error: 'Not found' });
   const canModerate = await isModerator(authUser.id);
   if (!canModerate && data[idx].owner && data[idx].owner !== authUser.id) return res.status(403).json({ error: 'Forbidden' });
+  for (const question of questions) {
+    if (question && question.type === 'file') {
+      const regexError = validateFileAnswerRegexes(question.answer);
+      if (regexError) return res.status(400).json({ error: regexError });
+    }
+  }
   data[idx].title = title;
   data[idx].questions = questions;
   data[idx].owner = data[idx].owner || authUser.id;
@@ -1619,42 +1647,26 @@ app.post('/api/quizzes/:id/submit', async (req, res) => {
         totalFraction += fraction;
       }
     } else if (type === 'file') {
-      try {
-        const userAnsB64 = userAns.replace(/data:.*;base64,/, "");
-        if (typeof userAns === 'string' && userAns * (6/8) - userAnsB64.replaceAll(/[^=]/g, "").length > 4000) {
-          res.status(400).json({error: "File must be <= 4KB in size"});
-          return;
-        }
-        const isImage = typeof userAns === 'string' && userAns.startsWith('data:image');
-        const systemPrompt = `The user will provide a file. The user's file is ${isImage ? "an image file. When analyzing the image, assume the provided image is in the context of the given criteria and evaluate it accordingly." : "NOT an image file."} Respond with "CORRECT" if the file matches one of the given criteria, and "INCORRECT" otherwise. **ONLY** respond with "CORRECT" and "INCORRECT", nothing else. **DO NOT ADD ADDITIONAL CRITERIA OR ONLY ANSWER WITH "CORRECT" OR "INCORRECT" AND NOTHING ELSE**. Answer "CORRECT" OR "INCORRECT" based on the following criteria: ` + (Array.isArray(question.answer) ? question.answer.join(", ") : question.answer);
-        let airesponse;
-        if (isImage) {
-          const response = await ollama.chat({
-            model: 'gemma4:e2b-it-q4_K_M', // Sadly, we can't really do image files with tinyllama for now :(
-            messages: [
-              {role: "system", content: systemPrompt},
-              {role: "user", images: [userAnsB64] }
-            ]
-          });
-          airesponse = response.message.content;
-        } else {
-          const response = await ollama.generate({
-            model: 'tinyllama:latest',
-            prompt: `Criteria: ${Array.isArray(question.answer) ? question.answer.join(", ") : question.answer}. Contents of the file: ${Buffer.from(typeof userAns === 'string' ? userAnsB64 : '', 'base64').toString('ascii')}\nis the file correct according to the criteria? `
-          });
+      if (typeof userAns === 'string' && userAns.length > 0) {
+        const decodedFile = decodeSubmittedTextFile(userAns);
+        if (decodedFile.error) return res.status(400).json({ error: decodedFile.error });
 
-          airesponse = response.response;
-          console.log(airesponse);
+        const patterns = getFileAnswerRegexPatterns(question.answer);
+        const regexError = validateFileAnswerRegexes(patterns);
+        if (regexError) {
+          return res.status(500).json({ error: 'This quiz has an invalid file answer regex.' });
         }
-        if (typeof airesponse === 'string' && (airesponse.toUpperCase().startsWith('CORRECT') || airesponse.toUpperCase().startsWith('YES'))) {
-          fraction = 1;
-          totalFraction += fraction;
-          correctFileQuestions.push(idx);
+
+        try {
+          if (await fileMatchesAnyRegex(patterns, decodedFile.contents)) {
+            fraction = 1;
+            totalFraction += fraction;
+            correctFileQuestions.push(idx);
+          }
+        } catch (error) {
+          console.error('[File answer regex] Matching failed:', error.message || error);
+          return res.status(500).json({ error: 'Could not check the file answer regex.' });
         }
-      } catch (e) {
-        console.warn(e);
-        res.status(500).json({error: "Error occured processing a file answer"});
-        return;
       }
     }
 

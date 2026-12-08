@@ -1016,6 +1016,21 @@
       return true;
     }
 
+    if (question.type === 'file') {
+      const answers = input.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (!answers.length || answers.some(pattern => {
+        if (pattern.length > 500) return true;
+        try {
+          new RegExp(pattern);
+          return false;
+        } catch {
+          return true;
+        }
+      })) return false;
+      question.answer = answers.length === 1 ? answers[0] : answers;
+      return true;
+    }
+
     const answers = raw.split(',').map(s => normalizeSpaces(s)).filter(Boolean);
     if (!answers.length) return false;
     question.answer = answers.length === 1 ? answers[0] : answers;
@@ -1088,10 +1103,10 @@
         const arr = Array.isArray(q.answer) ? q.answer : [q.answer];
         answerValue = arr.filter(v => v != null && v !== '').join(',');
       } else if (type === 'file') {
-        answerLabel.textContent = 'File criteria';
-        answerHelp = 'Comma-seperated list of possible file criteria'
+        answerLabel.textContent = 'File answer regexes (one per line)';
+        answerHelp = 'Case-sensitive JavaScript regex patterns without /.../ delimiters. The file is correct if any pattern matches its UTF-8 text contents.';
         const arr = Array.isArray(q.answer) ? q.answer : [q.answer];
-        answerValue = arr.filter(Boolean).join(',');
+        answerValue = arr.filter(Boolean).join('\n');
       } else {
         answerLabel.textContent = 'Accepted answer(s)';
         answerHelp = 'Comma-separated values.';
@@ -1099,9 +1114,9 @@
         answerValue = arr.filter(Boolean).join(',');
       }
 
-      const answerInput = document.createElement(type === 'matching' ? 'textarea' : 'input');
+      const answerInput = document.createElement(type === 'matching' || type === 'file' ? 'textarea' : 'input');
       if (answerInput.tagName === 'TEXTAREA') {
-        answerInput.rows = 4;
+        answerInput.rows = type === 'file' ? 5 : 4;
       } else {
         answerInput.type = 'text';
       }
@@ -2088,7 +2103,7 @@
   }
 
   function openAiSystemPrompt() {
-    return 'You generate educational quizzes and must output ONLY valid JSON with shape: {"title":string,"description":string,"questions":[{"type":"multiple|multi|matching|text|number|file","text":string,"description":string,"options"?:string[],"correct"?:number|number[],"answer"?:string|string[]|number|number[],"pairs"?:[{"left":string,"right":string}]}]}. For multiple/multi include at least 4 options. For matching include at least 3 pairs. For text, number, and file, include at least one answer. File questions have an upload limit of 4kb (any text file). File question answers should be a description of criteria the file should meet, where the question is correct if it meets any of them. No markdown fences. Prioritize factual correctness over creativity. Never fabricate specific lore/trivia when uncertain; instead produce conceptual or mechanics-focused questions that remain correct. Verify each correct index maps to the intended option text before returning JSON.';
+    return 'You generate educational quizzes and must output ONLY valid JSON with shape: {"title":string,"description":string,"questions":[{"type":"multiple|multi|matching|text|number|file","text":string,"description":string,"options"?:string[],"correct"?:number|number[],"answer"?:string|string[]|number|number[],"pairs"?:[{"left":string,"right":string]}]}. For multiple/multi include at least 4 options. For matching include at least 3 pairs. For text, number, and file, include at least one answer. File questions accept UTF-8 text files up to 4 KB; each file answer must be a valid case-sensitive JavaScript regex pattern without slash delimiters, and the file is correct if any answer pattern matches its contents. No markdown fences. Prioritize factual correctness over creativity. Never fabricate specific lore/trivia when uncertain; instead produce conceptual or mechanics-focused questions that remain correct. Verify each correct index maps to the intended option text before returning JSON.';
   }
 
   function askPdfQuizConfig(defaults = {}) {

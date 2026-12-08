@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "start": "node server.js",
-    "migrate:data": "node scripts/import-json-to-postgres.js"
+    "start": "node --env-file=.env server.js",
+    "migrate:data": "node --env-file=.env scripts/import-json-to-postgres.js"
   },
   "engines": {
     "node": ">=22"
